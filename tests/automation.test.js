@@ -271,7 +271,7 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
   function portaLivre() {
     return new Promise((resolve) => {
       const s = net.createServer();
-      s.listen(0, '127.0.0.1', () => {
+      s.listen(0, () => {
         const { port } = s.address();
         s.close(() => resolve(port));
       });
