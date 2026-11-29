@@ -230,6 +230,105 @@ test('agendamento desativado não gera envio', async () => {
   assert.equal(capturadas.length, 0);
 });
 
+test('cadastro de conexão aceita o payload do formulário e não expõe o token', async () => {
+  const http = require('node:http');
+  const net = require('node:net');
+  const { spawn } = require('node:child_process');
+
+  function porta livre() {
+    return new Promise((resolve) => {
+      const s = net.createServer();
+      s.listen(0, '127.0.0.1', () => {
+        const { port } = s.address();
+        s.close(() => resolve(port));
+      });
+    });
+  }
+
+  // Telegram simulado: responde no formato oficial da API, sem sair para a rede.
+  const fake = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url.includes('/getMe')) {
+      res.end(JSON.stringify({ ok: true, result: { id: 1, is_bot: true, username: 'bot_de_teste', first_name: 'Bot' } }));
+      return;
+    }
+    res.end(JSON.stringify({ ok: true, result: { message_id: 501, chat: { id: -1001234567890, title: 'Grupo Teste' } } }));
+  });
+  await new Promise((resolve) => fake.listen(0, '127.0.0.1', resolve));
+  const portaFake = fake.address().port;
+
+  const porta = await porta livre();
+  const dirDados = fs.mkdtempSync(path.join(os.tmpdir(), 'automacao-http-'));
+  const filho = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
+    env: {
+      ...process.env,
+      PORT: String(porta),
+      DATA_DIR: dirDados,
+      TELEGRAM_API_BASE: `http://127.0.0.1:${portaFake}`,
+      APP_ENCRYPTION_KEY: 'chave-de-teste-com-32-caracteres!!',
+      APP_PASSWORD: '',
+    },
+    stdio: 'ignore',
+  });
+
+  const base = `http://127.0.0.1:${porta}`;
+  try {
+    let pronto = false;
+    for (let i = 0; i < 100 && !pronto; i += 1) {
+      try {
+        const r = await fetch(`${base}/api/health`);
+        pronto = r.ok;
+      } catch {
+        /* servidor ainda subindo */
+      }
+      if (!pronto) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(pronto, 'o servidor HTTP não ficou pronto para o teste');
+
+    // Payload exatamente como client/src/views/Connections.jsx envia.
+    const resposta = await fetch(`${base}/api/connections`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ nome: 'Grupo VIP', chatId: '-1001234567890', token: TOKEN }),
+    });
+    const corpo = await resposta.json();
+    assert.equal(resposta.status, 201, `esperado 201, recebido ${resposta.status}: ${JSON.stringify(corpo)}`);
+    assert.equal(corpo.connection.name, 'Grupo VIP');
+    assert.equal(corpo.connection.chat_id, '-1001234567890');
+    assert.equal(corpo.connection.status, 'ok');
+    assert.equal(corpo.connection.bot_username, 'bot_de_teste');
+    assert.equal(corpo.verificacao.ok, true);
+
+    // O token jamais volta para o navegador.
+    const listagem = await (await fetch(`${base}/api/connections`)).text();
+    assert.ok(!listagem.includes(TOKEN), 'o token do bot não deve aparecer na API');
+
+    // Agendamento com o payload do formulário, usando a conexão recém-criada.
+    const agendamento = await fetch(`${base}/api/schedules`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bom dia família',
+        message: 'Bom dia Família que hoje seja mais um dia abençoado ✅️',
+        time: '07:00',
+        connection_ids: [corpo.connection.id],
+        days: [0, 1, 2, 3, 4, 5, 6],
+        bold: true,
+        active: true,
+        timezone: 'America/Bahia',
+      }),
+    });
+    const corpoAgendamento = await agendamento.json();
+    assert.equal(agendamento.status, 201, `esperado 201, recebido ${agendamento.status}: ${JSON.stringify(corpoAgendamento)}`);
+    assert.equal(corpoAgendamento.schedule.time, '07:00');
+    assert.deepEqual(corpoAgendamento.schedule.connection_ids, [corpo.connection.id]);
+  } finally {
+    filho.kill('SIGKILL');
+    await new Promise((resolve) => fake.close(resolve));
+    fs.rmSync(dirDados, { recursive: true, force: true });
+  }
+});
+
 test('dados persistem no arquivo após nova abertura do banco', async () => {
   const totalAntes = db.get('SELECT COUNT(*) AS total FROM runs').total;
   assert.ok(totalAntes >= 2);
