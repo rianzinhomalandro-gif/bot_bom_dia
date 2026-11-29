@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS runs (
   connection_name TEXT,
   chat_id TEXT,
   message TEXT NOT NULL,
+  bold INTEGER NOT NULL DEFAULT 1,
   run_date TEXT NOT NULL,
   scheduled_time TEXT NOT NULL,
   scheduled_at TEXT NOT NULL,
