@@ -235,7 +235,7 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
   const net = require('node:net');
   const { spawn } = require('node:child_process');
 
-  function porta livre() {
+  function portaLivre() {
     return new Promise((resolve) => {
       const s = net.createServer();
       s.listen(0, '127.0.0.1', () => {
@@ -257,7 +257,7 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
   await new Promise((resolve) => fake.listen(0, '127.0.0.1', resolve));
   const portaFake = fake.address().port;
 
-  const porta = await porta livre();
+  const porta = await portaLivre();
   const dirDados = fs.mkdtempSync(path.join(os.tmpdir(), 'automacao-http-'));
   const filho = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
     env: {
