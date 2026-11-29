@@ -1,23 +1,24 @@
 {
   "name": "bot_bom_dia",
   "version": "1.0.0",
-  "description": "Esse bot manda bom dia para grupos do telegram",
-  "main": "index.js",
+  "description": "Sistema de automação de mensagens agendadas para grupos do Telegram",
+  "main": "server/index.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "vite build",
+    "start": "node server/index.js",
+    "dev": "vite build && node server/index.js",
+    "test": "node --test tests/"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rianzinhomalandro-gif/bot_bom_dia.git"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": ["telegram", "automacao", "agendamento", "bot"],
   "license": "ISC",
-  "type": "commonjs",
-  "bugs": {
-    "url": "https://github.com/rianzinhomalandro-gif/bot_bom_dia/issues"
-  },
-  "homepage": "https://github.com/rianzinhomalandro-gif/bot_bom_dia#readme",
   "dependencies": {
     "express": "^4.22.3",
     "sql.js": "^1.17.0"
