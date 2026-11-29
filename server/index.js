@@ -36,8 +36,9 @@ function erro(res, status, mensagem) {
 }
 
 function validarConexao(body, { exigirToken }) {
-  const nome = texto(body.name, 120);
-  const chatId = texto(body.chat_id, 60);
+  // Aceita tanto o contrato interno (nome/chatId) quanto os apelidos name/chat_id.
+  const nome = texto(body.nome ?? body.name, 120);
+  const chatId = texto(body.chatId ?? body.chat_id, 60);
   const token = texto(body.token, 200);
   const erros = [];
   if (!nome) erros.push('Informe um nome para a conexão.');
