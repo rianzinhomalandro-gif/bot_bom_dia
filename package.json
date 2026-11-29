@@ -1,0 +1,31 @@
+{
+  "name": "bot_bom_dia",
+  "version": "1.0.0",
+  "description": "Esse bot manda bom dia para grupos do telegram",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rianzinhomalandro-gif/bot_bom_dia.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/rianzinhomalandro-gif/bot_bom_dia/issues"
+  },
+  "homepage": "https://github.com/rianzinhomalandro-gif/bot_bom_dia#readme",
+  "dependencies": {
+    "express": "^4.22.3",
+    "sql.js": "^1.17.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.7.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "vite": "^5.4.21"
+  }
+}
