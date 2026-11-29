@@ -235,7 +235,8 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
   const net = require('node:net');
   const { spawn } = require('node:child_process');
 
-  // Usa http nativo: os testes anteriores substituem o fetch global por um simulado.
+  // Usa http nativo e o host curinga: os testes anteriores substituem o fetch global.
+  const HOST = '0.0.0.0';
   function pedir(url, { method = 'GET', body } = {}) {
     return new Promise((resolve, reject) => {
       const alvo = new URL(url);
@@ -286,7 +287,7 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
     }
     res.end(JSON.stringify({ ok: true, result: { message_id: 501, chat: { id: -1001234567890, title: 'Grupo Teste' } } }));
   });
-  await new Promise((resolve) => fake.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => fake.listen(0, resolve));
   const portaFake = fake.address().port;
 
   const porta = await portaLivre();
@@ -296,14 +297,14 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
       ...process.env,
       PORT: String(porta),
       DATA_DIR: dirDados,
-      TELEGRAM_API_BASE: `http://127.0.0.1:${portaFake}`,
+      TELEGRAM_API_BASE: `http://${HOST}:${portaFake}`,
       APP_ENCRYPTION_KEY: 'chave-de-teste-com-32-caracteres!!',
       APP_PASSWORD: '',
     },
     stdio: 'ignore',
   });
 
-  const base = `http://127.0.0.1:${porta}`;
+  const base = `http://${HOST}:${porta}`;
   try {
     let pronto = false;
     for (let i = 0; i < 100 && !pronto; i += 1) {
