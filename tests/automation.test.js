@@ -75,6 +75,11 @@ function criarAgendamento(campos) {
 
 test.before(async () => {
   await db.init();
+  // Desativa a limpeza por retenção para que datas fixas de teste não sejam removidas.
+  db.run(
+    "INSERT INTO settings (key, value) VALUES ('retention_days', '0') " +
+      'ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  );
 });
 
 test.after(() => {
@@ -169,7 +174,9 @@ test('falha temporária entra em nova tentativa e depois conclui', async () => {
     return { status: 200, body: { ok: true, result: { message_id: 88 } } };
   });
 
-  const agora = new Date('2026-01-16T00:00:10.000Z'); // 21:12? não — 20:52 em Bahia é 23:52 UTC
+  // 15:00 UTC = 12:00 em America/Bahia: muito antes das 20:52, fora da janela.
+  const agora = new Date('2026-01-15T15:00:00.000Z');
+  // 23:52 UTC = 20:52 em America/Bahia.
   const horario = new Date('2026-01-15T23:52:10.000Z');
 
   // Fora da janela de recuperação não deve enviar.
