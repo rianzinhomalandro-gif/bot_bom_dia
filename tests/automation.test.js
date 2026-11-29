@@ -235,6 +235,38 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
   const net = require('node:net');
   const { spawn } = require('node:child_process');
 
+  // Usa http nativo: os testes anteriores substituem o fetch global por um simulado.
+  function pedir(url, { method = 'GET', body } = {}) {
+    return new Promise((resolve, reject) => {
+      const alvo = new URL(url);
+      const dados = body ? JSON.stringify(body) : null;
+      const req = http.request(
+        {
+          hostname: alvo.hostname,
+          port: alvo.port,
+          path: alvo.pathname,
+          method,
+          headers: dados
+            ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(dados) }
+            : {},
+        },
+        (res) => {
+          let texto = '';
+          res.setEncoding('utf8');
+          res.on('data', (parte) => {
+            texto += parte;
+          });
+          res.on('end', () =>
+            resolve({ status: res.statusCode, texto, json: () => JSON.parse(texto) })
+          );
+        }
+      );
+      req.on('error', reject);
+      if (dados) req.write(dados);
+      req.end();
+    });
+  }
+
   function portaLivre() {
     return new Promise((resolve) => {
       const s = net.createServer();
@@ -276,8 +308,8 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
     let pronto = false;
     for (let i = 0; i < 100 && !pronto; i += 1) {
       try {
-        const r = await fetch(`${base}/api/health`);
-        pronto = r.ok;
+        const r = await pedir(`${base}/api/health`);
+        pronto = r.status === 200;
       } catch {
         /* servidor ainda subindo */
       }
@@ -286,12 +318,11 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
     assert.ok(pronto, 'o servidor HTTP não ficou pronto para o teste');
 
     // Payload exatamente como client/src/views/Connections.jsx envia.
-    const resposta = await fetch(`${base}/api/connections`, {
+    const resposta = await pedir(`${base}/api/connections`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ nome: 'Grupo VIP', chatId: '-1001234567890', token: TOKEN }),
+      body: { nome: 'Grupo VIP', chatId: '-1001234567890', token: TOKEN },
     });
-    const corpo = await resposta.json();
+    const corpo = resposta.json();
     assert.equal(resposta.status, 201, `esperado 201, recebido ${resposta.status}: ${JSON.stringify(corpo)}`);
     assert.equal(corpo.connection.name, 'Grupo VIP');
     assert.equal(corpo.connection.chat_id, '-1001234567890');
@@ -300,14 +331,13 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
     assert.equal(corpo.verificacao.ok, true);
 
     // O token jamais volta para o navegador.
-    const listagem = await (await fetch(`${base}/api/connections`)).text();
+    const listagem = (await pedir(`${base}/api/connections`)).texto;
     assert.ok(!listagem.includes(TOKEN), 'o token do bot não deve aparecer na API');
 
     // Agendamento com o payload do formulário, usando a conexão recém-criada.
-    const agendamento = await fetch(`${base}/api/schedules`, {
+    const agendamento = await pedir(`${base}/api/schedules`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+      body: {
         name: 'Bom dia família',
         message: 'Bom dia Família que hoje seja mais um dia abençoado ✅️',
         time: '07:00',
@@ -316,9 +346,9 @@ test('cadastro de conexão aceita o payload do formulário e não expõe o token
         bold: true,
         active: true,
         timezone: 'America/Bahia',
-      }),
+      },
     });
-    const corpoAgendamento = await agendamento.json();
+    const corpoAgendamento = agendamento.json();
     assert.equal(agendamento.status, 201, `esperado 201, recebido ${agendamento.status}: ${JSON.stringify(corpoAgendamento)}`);
     assert.equal(corpoAgendamento.schedule.time, '07:00');
     assert.deepEqual(corpoAgendamento.schedule.connection_ids, [corpo.connection.id]);
