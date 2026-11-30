@@ -351,13 +351,14 @@ test('worker dedicado envia sem servidor web, recupera execução travada e não
     dias: [partes.diaSemana],
   });
 
-  // Execução que ficou travada em "enviando" porque o processo morreu no meio.
+  // Execução que ficou travada em "enviando" porque o processo morreu no meio
+  // (agendamento já removido: schedule_id nulo).
   const antigo = new Date(Date.now() - 10 * 60000).toISOString();
   const travada = db.run(
     `INSERT INTO runs (schedule_id, schedule_name, connection_id, connection_name, chat_id, message, bold,
                        run_date, scheduled_time, scheduled_at, status, source, attempts, created_at, updated_at)
-     VALUES (?, 'Execução interrompida', ?, 'GRUPO 06H', ?, ?, 1, '1999-01-01', '06:00', ?, 'enviando', 'agendador', 0, ?, ?)`,
-    [agendamento, conexao, CHAT_VIP, MENSAGEM, antigo, antigo, antigo]
+     VALUES (NULL, 'Execução interrompida', ?, 'GRUPO 06H', ?, ?, 1, '1999-01-01', '06:00', ?, 'enviando', 'agendador', 0, ?, ?)`,
+    [conexao, CHAT_VIP, MENSAGEM, antigo, antigo, antigo]
   );
 
   const env = {
