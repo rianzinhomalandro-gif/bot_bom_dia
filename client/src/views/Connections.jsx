@@ -18,11 +18,18 @@ export default function Connections({ notificar }) {
   const [mensagemTeste, setMensagemTeste] = useState('Teste de conexão: envio automático funcionando ✅');
   const [erro, setErro] = useState('');
   const [ocupado, setOcupado] = useState(false);
+  const [persistencia, setPersistencia] = useState(null);
 
   const carregar = useCallback(async () => {
     try {
       const resposta = await api.get('/connections');
       setConexoes(resposta.connections);
+      try {
+        const status = await api.get('/persistence');
+        setPersistencia(status.persistencia);
+      } catch {
+        setPersistencia(null);
+      }
     } catch (err) {
       notificar('erro', err.message);
     } finally {
@@ -102,6 +109,22 @@ export default function Connections({ notificar }) {
 
   return (
     <div className="pilha">
+      {persistencia && (
+        <div className={`aviso-persistencia ${persistencia.modo === 'durable' ? 'ok' : 'atencao'}`}>
+          <strong>
+            {persistencia.modo === 'durable'
+              ? 'Conexões salvas permanentemente'
+              : 'Atenção: conexões em armazenamento temporário'}
+          </strong>
+          <p>
+            {persistencia.modo === 'durable'
+              ? `Bots, tokens e agendamentos estão gravados fora do contêiner (versão ${persistencia.versao}). Atualizar a página, reiniciar o servidor ou publicar uma nova versão não apaga nada.`
+              : persistencia.dica ||
+                'Estas conexões podem ser apagadas em uma nova publicação. Conecte um banco externo para torná-las permanentes.'}
+          </p>
+        </div>
+      )}
+
       <section className="painel-bloco">
         <div className="bloco-topo">
           <div>
