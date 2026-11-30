@@ -253,8 +253,9 @@ test('conexões e agendamentos sobrevivem à recriação do contêiner (snapshot
     assert.equal(agendamento.status, 201, JSON.stringify(agendamento.dados));
 
     // O snapshot só é considerado salvo quando o conteúdo realmente chegou fora
-    // do contêiner (aqui, no PostgREST falso).
+    // do contêiner (aqui, no PostgREST falso) — inclusive o agendamento.
     await esperarSnapshot(supabase.linhas, 'GRUPO VIP');
+    await esperarSnapshot(supabase.linhas, 'Bom dia Fam');
 
     /* ---------- 2. contêiner destruído: processo morto e disco apagado ---------- */
     await encerrarProcesso(servidorA, 'SIGKILL');
