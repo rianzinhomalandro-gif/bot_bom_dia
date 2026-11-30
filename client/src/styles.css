@@ -1195,3 +1195,33 @@ details pre {
     grid-template-columns: 1fr;
   }
 }
+
+/* Aviso de persistência das conexões (temporário x permanente) */
+.aviso-persistencia {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 14px 18px;
+  display: grid;
+  gap: 6px;
+}
+
+.aviso-persistencia strong {
+  font-size: 0.95rem;
+}
+
+.aviso-persistencia p {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.55;
+  opacity: 0.92;
+}
+
+.aviso-persistencia.atencao {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.09);
+}
+
+.aviso-persistencia.ok {
+  border-color: rgba(34, 197, 94, 0.5);
+  background: rgba(34, 197, 94, 0.09);
+}
