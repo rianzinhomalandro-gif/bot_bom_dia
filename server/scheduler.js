@@ -91,8 +91,10 @@ function criarExecucoesDevidas(agora, cfg) {
 
       const instante = time.localParaUtc(partes.ano, partes.mes, partes.dia, hora, minuto, tz);
       const criadoEm = new Date(agendamento.created_at);
-      // Não dispara retroativamente um agendamento criado depois do horário.
-      if (Number.isFinite(criadoEm.getTime()) && criadoEm.getTime() > instante.getTime()) continue;
+      // Não dispara retroativamente um agendamento criado depois do horário,
+      // mas permite quando a criação aconteceu dentro do mesmo minuto do
+      // horário (ex.: criado às 07:00:40 para as 07:00 deve enviar hoje).
+      if (Number.isFinite(criadoEm.getTime()) && criadoEm.getTime() > instante.getTime() + 59_999) continue;
 
       for (const conexaoId of lerIds(agendamento.connection_ids)) {
         const conexao = db.get('SELECT id, name, chat_id FROM connections WHERE id = ?', [conexaoId]);
