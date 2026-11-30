@@ -1,0 +1,85 @@
+# Hospedagem independente do AppJet — VPS própria com Docker.
+#
+# Na VPS, renomeie para docker-compose.yml:
+#   cp compose-vps.yaml docker-compose.yml
+#   cp .env.example .env && nano .env
+#   docker compose up -d --build
+#
+# O serviço "automacao" roda o painel E o agendador no mesmo processo, com
+# reinício automático (restart: unless-stopped) e banco em volume persistente.
+# O serviço "worker" é opcional: agendador isolado do site.
+
+services:
+  automacao:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: automacao-telegram:latest
+    container_name: automacao-telegram
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /app/data
+      TZ: America/Bahia
+    # Escuta apenas no loopback: o acesso público passa pelo Caddy (HTTPS).
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - automacao-dados:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Opcional: agendador em processo separado do site.
+  # Ative com: docker compose --profile worker-separado up -d
+  # e defina DISABLE_INTERNAL_SCHEDULER=1 no .env.
+  worker:
+    image: automacao-telegram:latest
+    container_name: automacao-telegram-worker
+    restart: unless-stopped
+    command: ["node", "server/worker.js"]
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /app/data
+      TZ: America/Bahia
+    volumes:
+      - automacao-dados:/app/data
+    depends_on:
+      - automacao
+    profiles: ["worker-separado"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const fs=require('fs');const s=fs.statSync('/app/data/worker-alive');process.exit(Date.now()-s.mtimeMs<120000?0:1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  automacao-dados:
