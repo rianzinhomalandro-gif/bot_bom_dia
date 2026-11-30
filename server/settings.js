@@ -10,12 +10,15 @@ const PADROES = {
   max_attempts: '5',
   retention_days: '90',
   bold_default: '1',
+  alert_on_failure: '1',
+  alert_connection_id: '',
 };
 
 const NUMERICAS = {
   grace_minutes: { min: 0, max: 720 },
   max_attempts: { min: 1, max: 10 },
   retention_days: { min: 0, max: 3650 },
+  alert_connection_id: { min: 0, max: 1000000000 },
 };
 
 const CHAVES_PERMITIDAS = Object.keys(PADROES);
@@ -52,7 +55,7 @@ function validar(atualizacoes) {
         continue;
       }
       limpo.timezone = valor;
-    } else if (chave === 'automation_enabled' || chave === 'bold_default') {
+    } else if (chave === 'automation_enabled' || chave === 'bold_default' || chave === 'alert_on_failure') {
       limpo[chave] = valor === '1' || valor === 'true' || valor === 'on' ? '1' : '0';
     } else if (chave in NUMERICAS) {
       const numero = Number(valor);

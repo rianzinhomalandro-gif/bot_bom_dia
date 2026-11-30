@@ -7,6 +7,15 @@
  * módulos nativos, então roda igual em qualquer imagem Linux. Cada mutação é
  * persistida em disco (escrita atômica: arquivo temporário + rename), de modo
  * que agendamentos, conexões e histórico sobrevivem a reinícios do processo.
+ *
+ * Suporte a múltiplos processos (servidor web + worker do agendador em
+ * contêineres/processos separados, ambos apontando para o mesmo DATA_DIR):
+ * como o sql.js mantém o banco em memória, cada mutação
+ *   1. adquire um lock de arquivo (automacao-telegram.sqlite.lock),
+ *   2. recarrega o arquivo se outro processo gravou depois da última leitura,
+ *   3. aplica a mudança e grava em disco de forma atômica.
+ * Sem esse cuidado, o último processo a gravar apagaria as alterações do outro
+ * (por exemplo, um agendamento criado no painel desapareceria do worker).
  */
 
 const fs = require('node:fs');
@@ -16,11 +25,14 @@ const initSqlJs = require('sql.js');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const DB_FILE = path.join(DATA_DIR, 'automacao-telegram.sqlite');
 const TMP_FILE = `${DB_FILE}.tmp`;
+const LOCK_FILE = `${DB_FILE}.lock`;
+const LOCK_VALIDADE_MS = 15000;
+const LOCK_ESPERA_MAX_MS = 5000;
 
 let SQL = null;
 let db = null;
 let initialized = false;
-let flushTimer = null;
+let lastMtimeMs = 0;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (
@@ -106,17 +118,98 @@ function normalizarParametros(params) {
   });
 }
 
+/** Espera síncrona curta: usada apenas enquanto outro processo segura o lock. */
+function dormirSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const fim = Date.now() + ms;
+    while (Date.now() < fim) {
+      /* espera ocupada quando Atomics não está disponível */
+    }
+  }
+}
+
+function mtime() {
+  try {
+    return fs.statSync(DB_FILE).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/** Executa `fn` com posse exclusiva do arquivo do banco entre processos. */
+function comLock(fn) {
+  const inicio = Date.now();
+  for (;;) {
+    try {
+      const fd = fs.openSync(LOCK_FILE, 'wx');
+      try {
+        fs.writeSync(fd, String(process.pid));
+      } finally {
+        fs.closeSync(fd);
+      }
+      break;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      try {
+        // Lock órfão de um processo que morreu (restart, OOM, kill -9).
+        if (Date.now() - fs.statSync(LOCK_FILE).mtimeMs > LOCK_VALIDADE_MS) {
+          fs.unlinkSync(LOCK_FILE);
+          continue;
+        }
+      } catch {
+        // O lock desapareceu entre o erro e o stat: tenta de novo.
+      }
+      if (Date.now() - inicio > LOCK_ESPERA_MAX_MS) {
+        throw new Error('Banco ocupado: outro processo mantém o lock há mais de 5s.');
+      }
+      dormirSync(10);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.unlinkSync(LOCK_FILE);
+    } catch {
+      /* lock já removido */
+    }
+  }
+}
+
+/** Recarrega do disco quando outro processo gravou depois da nossa última leitura. */
+function sincronizar() {
+  if (!db) return;
+  const atual = mtime();
+  if (!atual || atual <= lastMtimeMs) return;
+  try {
+    const carregado = new SQL.Database(fs.readFileSync(DB_FILE));
+    carregado.run(SCHEMA);
+    const anterior = db;
+    db = carregado;
+    lastMtimeMs = atual;
+    try {
+      anterior.close();
+    } catch {
+      /* banco anterior já liberado */
+    }
+  } catch (err) {
+    console.error('[db] falha ao recarregar o arquivo do banco', err.message);
+  }
+}
+
 async function init() {
   if (initialized) return db;
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const wasmDir = path.dirname(require.resolve('sql.js'));
   SQL = await initSqlJs({ locateFile: () => path.join(wasmDir, 'sql-wasm.wasm') });
-  db = fs.existsSync(DB_FILE)
-    ? new SQL.Database(fs.readFileSync(DB_FILE))
-    : new SQL.Database();
-  db.run(SCHEMA);
+  comLock(() => {
+    db = fs.existsSync(DB_FILE) ? new SQL.Database(fs.readFileSync(DB_FILE)) : new SQL.Database();
+    db.run(SCHEMA);
+    persistNow();
+  });
   initialized = true;
-  persistNow();
   return db;
 }
 
@@ -125,23 +218,10 @@ function persistNow() {
   const dados = Buffer.from(db.export());
   fs.writeFileSync(TMP_FILE, dados);
   fs.renameSync(TMP_FILE, DB_FILE);
+  lastMtimeMs = mtime();
 }
 
-/** Agrupa várias mutações próximas em uma única escrita em disco. */
-function agendarPersistencia() {
-  if (flushTimer) return;
-  flushTimer = setTimeout(() => {
-    flushTimer = null;
-    try {
-      persistNow();
-    } catch (err) {
-      console.error('[db] falha ao persistir', err.message);
-    }
-  }, 200);
-  if (typeof flushTimer.unref === 'function') flushTimer.unref();
-}
-
-function all(sql, params = []) {
+function consultar(sql, params = []) {
   const stmt = db.prepare(sql);
   try {
     stmt.bind(normalizarParametros(params));
@@ -153,20 +233,44 @@ function all(sql, params = []) {
   }
 }
 
+function all(sql, params = []) {
+  sincronizar();
+  return consultar(sql, params);
+}
+
 function get(sql, params = []) {
   return all(sql, params)[0] || null;
 }
 
+/** Aplica a mutação com o banco sincronizado e grava imediatamente em disco. */
+function mutar(sql, params) {
+  return comLock(() => {
+    sincronizar();
+    const stmt = db.prepare(sql);
+    try {
+      stmt.bind(normalizarParametros(params));
+      stmt.step();
+    } finally {
+      stmt.free();
+    }
+    return null;
+  });
+}
+
 function run(sql, params = []) {
-  const stmt = db.prepare(sql);
-  try {
-    stmt.bind(normalizarParametros(params));
-    stmt.step();
-  } finally {
-    stmt.free();
-  }
-  agendarPersistencia();
-  return get('SELECT last_insert_rowid() AS id').id;
+  return comLock(() => {
+    sincronizar();
+    const stmt = db.prepare(sql);
+    try {
+      stmt.bind(normalizarParametros(params));
+      stmt.step();
+    } finally {
+      stmt.free();
+    }
+    const id = consultar('SELECT last_insert_rowid() AS id')[0].id;
+    persistNow();
+    return id;
+  });
 }
 
 /**
@@ -177,20 +281,27 @@ function run(sql, params = []) {
  * duplicado acreditar que sempre havia conseguido reservar a execução.
  */
 function runChanges(sql, params = []) {
-  const stmt = db.prepare(sql);
-  try {
-    stmt.bind(normalizarParametros(params));
-    stmt.step();
-  } finally {
-    stmt.free();
-  }
-  agendarPersistencia();
-  return db.getRowsModified();
+  return comLock(() => {
+    sincronizar();
+    const stmt = db.prepare(sql);
+    try {
+      stmt.bind(normalizarParametros(params));
+      stmt.step();
+    } finally {
+      stmt.free();
+    }
+    const alteradas = db.getRowsModified();
+    persistNow();
+    return alteradas;
+  });
 }
 
 function exec(sql) {
-  db.run(sql);
-  agendarPersistencia();
+  comLock(() => {
+    sincronizar();
+    db.run(sql);
+    persistNow();
+  });
 }
 
 function registrarLog(level, event, message, meta) {
@@ -215,11 +326,11 @@ function limparHistoricoAntigo(dias) {
 }
 
 function fechar() {
-  if (flushTimer) {
-    clearTimeout(flushTimer);
-    flushTimer = null;
+  try {
+    comLock(() => persistNow());
+  } catch (err) {
+    console.error('[db] falha ao gravar no encerramento', err.message);
   }
-  persistNow();
 }
 
 process.on('exit', () => {
