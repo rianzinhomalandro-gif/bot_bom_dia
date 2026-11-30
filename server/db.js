@@ -169,6 +169,25 @@ function run(sql, params = []) {
   return get('SELECT last_insert_rowid() AS id').id;
 }
 
+/**
+ * Executa uma mutação e devolve o número real de linhas afetadas.
+ *
+ * `last_insert_rowid()` não serve para UPDATE: ele devolve o último id
+ * inserido na conexão (nunca 0), o que fazia a proteção contra envio
+ * duplicado acreditar que sempre havia conseguido reservar a execução.
+ */
+function runChanges(sql, params = []) {
+  const stmt = db.prepare(sql);
+  try {
+    stmt.bind(normalizarParametros(params));
+    stmt.step();
+  } finally {
+    stmt.free();
+  }
+  agendarPersistencia();
+  return db.getRowsModified();
+}
+
 function exec(sql) {
   db.run(sql);
   agendarPersistencia();
@@ -218,6 +237,7 @@ module.exports = {
   all,
   get,
   run,
+  runChanges,
   exec,
   registrarLog,
   limparHistoricoAntigo,
