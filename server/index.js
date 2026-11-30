@@ -17,6 +17,31 @@ app.set('trust proxy', true);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '512kb' }));
 
+/**
+ * Express 4 não captura rejeições de handlers async. Sem isso, una falha no
+ * envio deruba o processo e o proxy responde una página HTML — que o painel
+ * mostra como "Resposta inválida do servidor". Aquí cada rota registrada pasa a
+ * entregar qualquer erro ao tratador JSON no final do arquivo.
+ */
+for (const metodo of ['get', 'post', 'put', 'delete', 'patch']) {
+  const registrar = app[metodo].bind(app);
+  app[metodo] = (caminho, ...handlers) =>
+    registrar(
+      caminho,
+      ...handlers.map((handlers) => {
+        if (typeof handler !== 'function' || handler.length >= 4) return handler;
+        return (req, res, next) => {
+          try {
+            const retorno = handler(req, res, next);
+            if (retorno && typeof retorno.then === 'function') retorno.catch(next);
+          } catch (err) {
+            next(err);
+          }
+        };
+      })
+    );
+}
+
 const PORTA = Number(process.env.PORT) || 3000;
 const INICIADO_EM = Date.now();
 
