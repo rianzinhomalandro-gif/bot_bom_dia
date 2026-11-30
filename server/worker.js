@@ -26,6 +26,7 @@ const db = require('./db');
 const settings = require('./settings');
 const scheduler = require('./scheduler');
 const alerts = require('./alerts');
+const durable = require('./durable');
 
 const ARQUIVO_VIVO = path.join(db.DATA_DIR, 'worker-alive');
 const INTERVALO_VIVO_MS = 5000;
@@ -79,6 +80,8 @@ async function iniciar() {
   });
 
   await db.init();
+  // Mesma fonte durável do painel: restaura conexões/agendamentos no boot.
+  await durable.iniciar();
   scheduler.iniciar();
   marcarVivo();
   timerVivo = setInterval(marcarVivo, INTERVALO_VIVO_MS);
@@ -101,11 +104,19 @@ async function iniciar() {
     scheduler.parar();
     try {
       db.registrarLog('info', 'worker.encerrado', `Worker encerrado (${sinal}).`);
-      db.fechar();
     } catch (err) {
-      console.error('[worker] falha ao encerrar o banco:', err.message);
+      console.error('[worker] falha ao registrar o encerramento:', err.message);
     }
-    process.exit(0);
+    Promise.resolve(durable.encerrar())
+      .catch(() => {})
+      .finally(() => {
+        try {
+          db.fechar();
+        } catch (err) {
+          console.error('[worker] falha ao encerrar o banco:', err.message);
+        }
+        process.exit(0);
+      });
   };
 
   process.on('SIGTERM', () => encerrar('SIGTERM'));

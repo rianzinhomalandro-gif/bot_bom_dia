@@ -11,6 +11,7 @@ const telegram = require('./telegram');
 const scheduler = require('./scheduler');
 const auth = require('./auth');
 const time = require('./time');
+const durable = require('./durable');
 
 /**
  * O laço do agendador pode ser desligado neste processo quando um worker
@@ -174,7 +175,23 @@ app.get('/api/health', (req, res) => {
     automacaoAtiva: cfg.automation_enabled === '1',
     worker: scheduler.estadoWorker(),
     ultimoHeartbeat: cfg.worker_heartbeat || null,
+    persistencia: durable.estado(),
   });
+});
+
+/**
+ * Status da persistência durável: informa se conexões e agendamentos estão
+ * gravados fora do contêiner ("durable") ou apenas no disco local (efêmero).
+ */
+app.get('/api/persistence', (req, res) => {
+  res.json({ ok: true, persistencia: durable.estado() });
+});
+
+/** Força o envio imediato do snapshot (útil antes de uma publicação). */
+app.post('/api/persistence/sync', async (req, res) => {
+  const resultado = await durable.sincronizarAgora();
+  if (!resultado.ok) return erro(res, 502, resultado.erro || 'Falha ao gravar o snapshot durável.');
+  res.json({ ok: true, versao: resultado.versao, persistencia: durable.estado() });
 });
 
 app.get('/api/auth/session', auth.sessao);
@@ -906,6 +923,13 @@ async function iniciar() {
   });
 
   await db.init();
+  // Restaura conexões/agendamentos de fora do contêiner ANTES de atender.
+  const persistencia = await durable.iniciar();
+  if (persistencia.modo === 'local-efemera') {
+    console.warn(
+      '[automacao-telegram] persistência apenas local: conexões podem ser perdidas em uma nova publicação. Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY.'
+    );
+  }
   if (agendadorInternoAtivo()) {
     scheduler.iniciar();
   } else {
@@ -925,9 +949,14 @@ async function iniciar() {
   });
   const encerrar = () => {
     scheduler.parar();
-    db.fechar();
-    servidor.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000).unref();
+    // Envia o último estado antes de sair, para não perder a última alteração.
+    Promise.resolve(durable.encerrar())
+      .catch(() => {})
+      .finally(() => {
+        db.fechar();
+        servidor.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 3000).unref();
+      });
   };
   process.on('SIGTERM', encerrar);
   process.on('SIGINT', encerrar);

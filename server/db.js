@@ -33,6 +33,9 @@ let SQL = null;
 let db = null;
 let initialized = false;
 let lastMtimeMs = 0;
+/** Desligado enquanto aplicamos um snapshot remoto, para não reenviar em laço. */
+let notificar = true;
+const ouvintesPersistencia = [];
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (
@@ -219,6 +222,63 @@ function persistNow() {
   fs.writeFileSync(TMP_FILE, dados);
   fs.renameSync(TMP_FILE, DB_FILE);
   lastMtimeMs = mtime();
+  if (!notificar) return;
+  for (const ouvinte of ouvintesPersistencia) {
+    try {
+      ouvinte();
+    } catch (err) {
+      console.error('[db] ouvinte de persistência falhou', err.message);
+    }
+  }
+}
+
+/**
+ * Registra um ouvinte chamado depois de cada gravação bem-sucedida.
+ * É assim que a persistência durável (server/durable.js) sabe que precisa
+ * enviar o snapshot para fora do contêiner.
+ */
+function aoPersistir(fn) {
+  if (typeof fn !== 'function') return () => {};
+  ouvintesPersistencia.push(fn);
+  return () => {
+    const indice = ouvintesPersistencia.indexOf(fn);
+    if (indice >= 0) ouvintesPersistencia.splice(indice, 1);
+  };
+}
+
+/** Bytes do banco atual, usados no snapshot durável. */
+function exportarBytes() {
+  if (!db) throw new Error('Banco não inicializado.');
+  return Buffer.from(db.export());
+}
+
+/**
+ * Substitui o conteúdo do banco (restauração de snapshot remoto no boot).
+ * Grava o arquivo de forma atômica e recarrega o banco em memória.
+ */
+function substituirConteudo(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw new Error('Conteúdo de banco inválido.');
+  return comLock(() => {
+    notificar = false;
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(TMP_FILE, buffer);
+      fs.renameSync(TMP_FILE, DB_FILE);
+      const carregado = new SQL.Database(fs.readFileSync(DB_FILE));
+      carregado.run(SCHEMA);
+      const anterior = db;
+      db = carregado;
+      lastMtimeMs = mtime();
+      persistNow();
+      try {
+        anterior.close();
+      } catch {
+        /* banco anterior já liberado */
+      }
+    } finally {
+      notificar = true;
+    }
+  });
 }
 
 function consultar(sql, params = []) {
@@ -347,6 +407,9 @@ process.on('exit', () => {
 module.exports = {
   DB_FILE,
   DATA_DIR,
+  aoPersistir,
+  exportarBytes,
+  substituirConteudo,
   init,
   all,
   get,
