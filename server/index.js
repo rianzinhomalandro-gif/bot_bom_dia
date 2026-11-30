@@ -612,15 +612,29 @@ app.post('/api/schedules/:id/enviar-agora', async (req, res) => {
       return [];
     }
   })();
-  const resultados = [];
-  for (const conexaoId of ids) {
-    const conexao = db.get('SELECT * FROM connections WHERE id = ?', [conexaoId]);
-    if (!conexao) continue;
-    const resultado = await enviarTeste(conexao, agendamento.message);
-    resultados.push({ conexao: conexao.name, ok: resultado.ok, erro: resultado.erro || null });
-  }
+  // Envia para todas as conexões do agendamento ao mesmo tempo (antes era uma
+  // por vez: 10 grupos com problema de rede levavam minutos).
+  const resultados = (
+    await Promise.all(
+      ids.map(async (conexaoId) => {
+        const conexao = db.get('SELECT * FROM connections WHERE id = ?', [conexaoId]);
+        if (!conexao) return null;
+        const resultado = await enviarTeste(conexao, agendamento.message);
+        return {
+          conexao: conexao.name,
+          ok: resultado.ok,
+          erro: resultado.erro || null,
+          messageId: resultado.messageId || null,
+          duracaoMs: resultado.duracaoMs,
+        };
+      })
+    )
+  ).filter(Boolean);
   if (!resultados.length) return erro(res, 400, 'Este agendamento não possui conexões válidas.');
-  res.json({ ok: resultados.every((r) => r.ok), resultados });
+  const todosOk = resultados.every((r) => r.ok);
+  return res
+    .status(todosOk ? 200 : 502)
+    .json({ ok: todosOk, resultados, erro: todosOk ? null : resultados.find((r) => !r.ok).erro });
 });
 
 /* ------------------------------------------------------------------ */
@@ -853,6 +867,14 @@ app.use((err, req, res, next) => {
 /* ------------------------------------------------------------------ */
 
 async function iniciar() {
+  // Rede de segurança: nenhuma falha isolada pode derrubar o agendador.
+  process.on('unhandledRejection', (motivo) => {
+    console.error('[automacao-telegram] rejeição não tratada:', (motivo && motivo.stack) || motivo);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('[automacao-telegram] exceção não tratada:', (err && err.stack) || err);
+  });
+
   await db.init();
   scheduler.iniciar();
   const servidor = app.listen(PORTA, '0.0.0.0', () => {
