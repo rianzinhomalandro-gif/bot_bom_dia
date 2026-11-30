@@ -399,6 +399,12 @@ test('worker dedicado envia sem servidor web, recupera execução travada e não
   const encerrado = await encerrarProcesso(workerReiniciado);
   assert.equal(encerrado.codigo, 0);
 
-  const historico = db.all("SELECT * FROM runs WHERE status = 'enviada'");
-  assert.equal(historico.length, 2, 'dois envios confirmados: agendamento do dia + execução recuperada');
+  // O agendamento do dia gerou exatamente uma execução, confirmada pela API.
+  const doAgendamento = db.all('SELECT * FROM runs WHERE schedule_id = ?', [agendamento]);
+  assert.equal(doAgendamento.length, 1, 'o agendamento do dia deve gerar exatamente uma execução');
+  assert.equal(doAgendamento[0].status, 'enviada');
+  assert.ok(doAgendamento[0].telegram_message_id);
+
+  const recuperadaFinal = db.get('SELECT * FROM runs WHERE id = ?', [travada]);
+  assert.equal(recuperadaFinal.status, 'enviada', 'a execução recuperada continua enviada após o reinício');
 });

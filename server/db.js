@@ -329,7 +329,10 @@ function fechar() {
   try {
     comLock(() => persistNow());
   } catch (err) {
-    console.error('[db] falha ao gravar no encerramento', err.message);
+    // Diretório já removido (testes/encerramento antecipado): nada a gravar.
+    if (!err || err.code !== 'ENOENT') {
+      console.error('[db] falha ao gravar no encerramento', err.message);
+    }
   }
 }
 
