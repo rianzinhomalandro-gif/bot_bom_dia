@@ -6,7 +6,7 @@ const FORM_VAZIO = {
   id: null,
   name: '',
   message: '',
-  time: '07:00',
+  time: '06:00',
   connection_ids: [],
   days: [0, 1, 2, 3, 4, 5, 6],
   bold: true,
