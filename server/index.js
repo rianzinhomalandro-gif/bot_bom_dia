@@ -327,7 +327,12 @@ app.post('/api/connections/:id/test', async (req, res) => {
   if (!atual) return erro(res, 404, 'Conexão não encontrada.');
   const verificacao = await verificarConexao(id);
   const linha = db.get('SELECT * FROM connections WHERE id = ?', [id]);
-  res.json({ ok: verificacao.ok, verificacao, connection: conexaoPublica(linha) });
+  const connection = conexaoPublica(linha);
+  if (!verificacao.ok) {
+    // Erro real da API oficial: o painel precisa mostrar o motivo, não "200 OK".
+    return res.status(502).json({ ok: false, erro: verificacao.erro, verificacao, connection });
+  }
+  return res.json({ ok: true, verificacao, connection });
 });
 
 app.post('/api/connections/:id/send-test', async (req, res) => {
@@ -341,9 +346,21 @@ app.post('/api/connections/:id/send-test', async (req, res) => {
   );
   const resultado = await enviarTeste(conexao, mensagem);
   if (!resultado.ok) {
-    return res.status(502).json({ ok: false, erro: resultado.erro, resposta: resultado.resposta });
+    return res.status(502).json({
+      ok: false,
+      erro: resultado.erro,
+      codigo: resultado.codigo || null,
+      retryAfter: resultado.retryAfter || null,
+      resposta: resultado.resposta,
+    });
   }
-  res.json({ ok: true, messageId: resultado.messageId, resposta: resultado.resposta });
+  return res.json({
+    ok: true,
+    messageId: resultado.messageId,
+    duracaoMs: resultado.duracaoMs,
+    chat: conexao.chat_title || conexao.name,
+    resposta: resultado.resposta,
+  });
 });
 
 async function verificarConexao(id) {
@@ -362,7 +379,11 @@ async function verificarConexao(id) {
     return { ok: false, erro: `Token ilegível: ${err.message}` };
   }
 
-  const bot = await telegram.obterInfoBot(token);
+  // getMe e getChat em paralelo: corta pela metade a latência do "Testar conexão".
+  const [bot, chat] = await Promise.all([
+    telegram.obterInfoBot(token),
+    telegram.obterChat(token, conexao.chat_id),
+  ]);
   if (!bot.ok) {
     db.run('UPDATE connections SET status = ?, last_error = ?, last_check_at = ? WHERE id = ?', [
       'erro',
@@ -373,7 +394,6 @@ async function verificarConexao(id) {
     return { ok: false, erro: bot.erro, etapa: 'getMe' };
   }
 
-  const chat = await telegram.obterChat(token, conexao.chat_id);
   if (!chat.ok) {
     db.run(
       'UPDATE connections SET status = ?, bot_username = ?, last_error = ?, last_check_at = ? WHERE id = ?',
@@ -406,7 +426,11 @@ async function enviarTeste(conexao, mensagem) {
   }
   const resultado = await telegram.enviarMensagem(token, conexao.chat_id, mensagem, true);
   const agora = new Date().toISOString();
-  const partes = time.partesLocais(new Date(), settings.obter('timezone') || 'America/Bahia');
+  const tzConfigurada = settings.obter('timezone');
+  const partes = time.partesLocais(
+    new Date(),
+    time.fusoValido(tzConfigurada) ? tzConfigurada : 'America/Bahia'
+  );
   db.run(
     `INSERT INTO runs (
        schedule_id, schedule_name, connection_id, connection_name, chat_id, message, bold,
