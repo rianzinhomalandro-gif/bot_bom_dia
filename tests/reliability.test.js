@@ -118,7 +118,7 @@ function criarTelegramFalso() {
 
 function escutar(servidor) {
   return new Promise((resolver) => {
-    servidor.listen(0, '127.0.0.1', () => resolver(servidor.address().port));
+    servidor.listen(0, '0.0.0.0', () => resolver(servidor.address().port));
   });
 }
 
@@ -237,7 +237,7 @@ test('tick externo envia no horário para vários grupos, isola a falha e não d
   const portaFake = await escutar(fake.servidor);
   const portaApp = await new Promise((resolver) => {
     const sonda = http.createServer();
-    sonda.listen(0, '127.0.0.1', () => {
+    sonda.listen(0, '0.0.0.0', () => {
       const porta = sonda.address().port;
       sonda.close(() => resolver(porta));
     });
@@ -259,7 +259,7 @@ test('tick externo envia no horário para vários grupos, isola a falha e não d
 
   const app = subirProcesso('server/index.js', {
     PORT: String(portaApp),
-    HOST: '127.0.0.1',
+    HOST: '0.0.0.0',
     DATA_DIR,
     TELEGRAM_API_BASE: `http://127.0.0.1:${portaFake}`,
     TELEGRAM_TIMEOUT_MS: '5000',
