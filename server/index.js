@@ -12,6 +12,15 @@ const scheduler = require('./scheduler');
 const auth = require('./auth');
 const time = require('./time');
 
+/**
+ * O laço do agendador pode ser desligado neste processo quando um worker
+ * dedicado (server/worker.js) ou um cron externo assume os envios. Os dois
+ * caminhos usam o mesmo scheduler, então a lógica de envio é idêntica.
+ */
+function agendadorInternoAtivo() {
+  return String(process.env.DISABLE_INTERNAL_SCHEDULER || '') !== '1';
+}
+
 const app = express();
 app.set('trust proxy', true);
 app.disable('x-powered-by');
@@ -154,11 +163,17 @@ function conexaoPublica(linha) {
 /* ------------------------------------------------------------------ */
 
 app.get('/api/health', (req, res) => {
+  const cfg = settings.lerTodas();
   res.json({
     ok: true,
     servico: 'automacao-telegram',
     uptimeSegundos: Math.round((Date.now() - INICIADO_EM) / 1000),
+    timezone: cfg.timezone,
+    agendadorInterno: agendadorInternoAtivo(),
+    cronExternoConfigurado: Boolean(String(process.env.CRON_SECRET || '').trim()),
+    automacaoAtiva: cfg.automation_enabled === '1',
     worker: scheduler.estadoWorker(),
+    ultimoHeartbeat: cfg.worker_heartbeat || null,
   });
 });
 
@@ -166,15 +181,25 @@ app.get('/api/auth/session', auth.sessao);
 app.post('/api/auth/login', auth.login);
 app.post('/api/auth/logout', auth.logout);
 
-/** Endpoint para cron externo (mantém a automação viva 24/7). */
-app.post('/api/cron/tick', async (req, res) => {
+/**
+ * Endpoint para cron externo (mantém a automação viva 24/7).
+ *
+ * Aceita POST ou GET para funcionar com qualquer serviço de cron (cron-job.org,
+ * UptimeRobot, GitHub Actions, cron do sistema com curl). Autentica por
+ * x-cron-key, ?key= ou Authorization: Bearer <CRON_SECRET>.
+ */
+const tickCron = async (req, res) => {
   const segredo = String(process.env.CRON_SECRET || '').trim();
   if (!segredo) return erro(res, 403, 'CRON_SECRET não configurado no servidor.');
-  const enviado = String(req.headers['x-cron-key'] || req.query.key || '');
+  const autorizacao = String(req.headers.authorization || '');
+  const bearer = autorizacao.toLowerCase().startsWith('bearer ') ? autorizacao.slice(7).trim() : '';
+  const enviado = String(req.headers['x-cron-key'] || req.query.key || bearer || '');
   if (enviado !== segredo) return erro(res, 401, 'Chave de cron inválida.');
   const resumo = await scheduler.tick();
   return res.json({ ok: true, resumo, worker: scheduler.estadoWorker() });
-});
+};
+app.post('/api/cron/tick', tickCron);
+app.get('/api/cron/tick', tickCron);
 
 app.use('/api', auth.exigirAutenticacao);
 
@@ -226,6 +251,11 @@ app.get('/api/dashboard', (req, res) => {
     automacaoAtiva: cfg.automation_enabled === '1',
     protecaoAtiva: auth.senhaConfigurada(),
     cronExternoConfigurado: Boolean(String(process.env.CRON_SECRET || '').trim()),
+    agendadorInterno: agendadorInternoAtivo(),
+    alertas: {
+      habilitado: cfg.alert_on_failure === '1',
+      conexaoId: Number(cfg.alert_connection_id) || null,
+    },
     metricas: {
       totalAgendamentos,
       agendamentosAtivos,
@@ -876,7 +906,13 @@ async function iniciar() {
   });
 
   await db.init();
-  scheduler.iniciar();
+  if (agendadorInternoAtivo()) {
+    scheduler.iniciar();
+  } else {
+    console.log(
+      '[automacao-telegram] agendador interno desativado (DISABLE_INTERNAL_SCHEDULER=1): os envios são feitos pelo worker externo ou pelo cron.'
+    );
+  }
   const servidor = app.listen(PORTA, '0.0.0.0', () => {
     console.log(`[automacao-telegram] painel e API em http://0.0.0.0:${PORTA}`);
     console.log(`[automacao-telegram] fuso padrão: ${settings.obter('timezone')}`);

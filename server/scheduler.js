@@ -22,6 +22,7 @@ const settings = require('./settings');
 const crypto = require('./crypto');
 const telegram = require('./telegram');
 const time = require('./time');
+const alerts = require('./alerts');
 
 const INTERVALO_MS = 5000;
 const LIMITE_POR_TICK = 50;
@@ -184,6 +185,12 @@ async function processarExecucao(execucao, maxTentativas) {
     token = crypto.descriptografar(execucao.token_enc);
   } catch (err) {
     finalizarErro(execucao, `Não foi possível ler o token da conexão: ${err.message}`);
+    alerts
+      .enviarAlerta(
+        `token-${execucao.connection_id}`,
+        `Não foi possível ler o token da conexão "${execucao.conexao_nome || execucao.connection_name}". Reenvie o token em Conexões.`
+      )
+      .catch(() => {});
     return 'falha';
   }
 
@@ -221,6 +228,12 @@ async function processarExecucao(execucao, maxTentativas) {
 
   if (resultado.permanente || tentativas >= maxTentativas) {
     finalizarErro(execucao, erro, tentativas, resultado.resposta);
+    alerts
+      .enviarAlerta(
+        `falha-${execucao.connection_id}`,
+        `Falha ao enviar "${execucao.schedule_name}" para "${execucao.conexao_nome || execucao.connection_name}": ${erro}`
+      )
+      .catch(() => {});
     return 'falha';
   }
 
@@ -333,6 +346,7 @@ async function tick(agora = new Date()) {
     estado.ultimoErro = err.message;
     settings.definir('worker_last_error', err.message);
     db.registrarLog('error', 'agendador.tick', err.message);
+    alerts.enviarAlerta('agendador-tick', `O laço do agendador falhou: ${err.message}`).catch(() => {});
   } finally {
     estado.ocupado = false;
     estado.ultimaExecucao = resumo;
