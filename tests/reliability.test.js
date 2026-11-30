@@ -168,16 +168,22 @@ function subirProcesso(script, env) {
 function encerrarProcesso(processo, sinal = 'SIGTERM') {
   return new Promise((resolver) => {
     let saida = '';
-    processo.stdout.on('data', (d) => {
+    const capturar = (d) => {
       saida += d.toString();
-    });
-    processo.stderr.on('data', (d) => {
-      saida += d.toString();
-    });
+    };
+    if (processo.stdout) processo.stdout.on('data', capturar);
+    if (processo.stderr) processo.stderr.on('data', capturar);
+
+    // O processo pode já ter sido encerrado antes (encerramento duplicado no
+    // t.after). Nesse caso o evento 'exit' não vem mais: resolve na hora.
+    if (processo.exitCode !== null || processo.signalCode) {
+      return resolver({ codigo: processo.exitCode, saida });
+    }
+
     const limite = setTimeout(() => {
       processo.kill('SIGKILL');
     }, 10000);
-    processo.on('exit', (codigo) => {
+    processo.once('exit', (codigo) => {
       clearTimeout(limite);
       resolver({ codigo, saida });
     });
@@ -264,7 +270,6 @@ test('tick externo envia no horário para vários grupos, isola a falha e não d
   t.after(async () => {
     await encerrarProcesso(app);
     fake.servidor.close();
-    fs.rmSync(DATA_DIR, { recursive: true, force: true });
   });
 
   assert.equal(await esperarSaude(portaApp), true, 'o servidor web deveria subir');
