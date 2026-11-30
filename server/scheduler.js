@@ -4,14 +4,16 @@
  * Agendador do servidor.
  *
  * Um único laço no processo do servidor (independente do navegador) verifica a
- * cada 15s se algum agendamento venceu no fuso configurado, cria a execução
+ * cada 5s se algum agendamento venceu no fuso configurado, cria a execução
  * persistida (protegida por índice único: schedule + conexão + dia, o que
  * impede envio duplicado), envia via API oficial e registra o resultado.
  *
  * - Fuso horário configurável (padrão America/Bahia) por sistema e por agendamento.
  * - Janela de recuperação (grace) para enviar após reinícios do servidor.
+ * - Envio em paralelo limitado: vários grupos saem juntos, sem fila lenta.
+ * - Execuções presas em 'enviando' (restart/redeploy) voltam para a fila.
  * - Retentativas com espera progressiva, respeitando retry_after do Telegram.
- * - Falhas definitivas (400/403) não ficam repetindo.
+ * - Falhas definitivas (400/401/403) não ficam repetindo.
  * - Heartbeat gravado no banco para monitoramento.
  */
 
@@ -21,8 +23,13 @@ const crypto = require('./crypto');
 const telegram = require('./telegram');
 const time = require('./time');
 
-const INTERVALO_MS = 15000;
-const LIMITE_POR_TICK = 25;
+const INTERVALO_MS = 5000;
+const LIMITE_POR_TICK = 50;
+const CONCORRENCIA = 4;
+/** Janela mínima de recuperação: se o minuto passou durante um restart, ainda envia. */
+const GRACA_MINIMA_MIN = 5;
+/** Execução parada em 'enviando' por mais que isso é considerada travada. */
+const RUN_TRAVADO_MS = 120000;
 const ATRASOS_RETENTATIVA_S = [30, 120, 300, 900, 1800];
 
 const estado = {
@@ -63,7 +70,7 @@ function lerIds(valor) {
  * recuperação. Retorna quantas execuções foram criadas.
  */
 function criarExecucoesDevidas(agora, cfg) {
-  const graca = Number(cfg.grace_minutes) || 0;
+  const graca = Math.max(Number(cfg.grace_minutes) || 0, GRACA_MINIMA_MIN);
   const tzPadrao = fusoPadrao(cfg);
   const agendamentos = db.all('SELECT * FROM schedules WHERE active = 1');
   let criados = 0;
@@ -141,6 +148,103 @@ function atualizarConexao(conexaoId, campos) {
   db.run(`UPDATE connections SET ${sets.join(', ')} WHERE id = ?`, params);
 }
 
+/** Reserva a execução de forma atômica: true só para quem realmente a pegou. */
+function reservarExecucao(id) {
+  return (
+    db.runChanges(
+      "UPDATE runs SET status = 'enviando', updated_at = ? WHERE id = ? AND status IN ('pendente', 'tentando_novamente')",
+      [new Date().toISOString(), id]
+    ) > 0
+  );
+}
+
+/**
+ * Devolve para a fila as execuções que ficaram presas em 'enviando' porque o
+ * processo caiu no meio do envio (redeploy, restart, OOM). Sem isso a mensagem
+ * daquele horário nunca mais sairia.
+ */
+function recuperarTravados(agora = new Date()) {
+  const limite = new Date(agora.getTime() - RUN_TRAVADO_MS).toISOString();
+  const recuperados = db.runChanges(
+    "UPDATE runs SET status = 'pendente', updated_at = ? WHERE status = 'enviando' AND updated_at <= ?",
+    [agora.toISOString(), limite]
+  );
+  if (recuperados) {
+    db.registrarLog('warn', 'agendador.recuperacao', `${recuperados} execução(ões) travada(s) voltaram para a fila.`);
+  }
+  return recuperados;
+}
+
+/** Envia uma execução já reservada e grava o resultado real. */
+async function processarExecucao(execucao, maxTentativas) {
+  let token;
+  try {
+    token = crypto.descriptografar(execucao.token_enc);
+  } catch (err) {
+    finalizarErro(execucao, `Não foi possível ler o token da conexão: ${err.message}`);
+    return 'falha';
+  }
+
+  const chatId = execucao.chat_id || execucao.conexao_chat_id;
+  const resultado = await telegram.enviarMensagem(token, chatId, execucao.message, execucao.bold !== 0);
+  const agoraIso = new Date().toISOString();
+
+  if (resultado.ok) {
+    db.run(
+      `UPDATE runs
+          SET status = 'enviada', attempts = attempts + 1, sent_at = ?, telegram_message_id = ?,
+              api_response = ?, error = NULL, next_attempt_at = NULL, updated_at = ?
+        WHERE id = ?`,
+      [
+        agoraIso,
+        resultado.messageId ? String(resultado.messageId) : null,
+        JSON.stringify(resultado.resposta || {}).slice(0, 2000),
+        agoraIso,
+        execucao.id,
+      ]
+    );
+    atualizarConexao(execucao.connection_id, {
+      status: 'ok',
+      last_check_at: agoraIso,
+      last_error: null,
+    });
+    return 'enviado';
+  }
+
+  const tentativas = Number(execucao.attempts || 0) + 1;
+  const erro = resultado.erro || 'Falha desconhecida no envio';
+  atualizarConexao(execucao.connection_id, {
+    last_error: String(erro).slice(0, 500),
+  });
+
+  if (resultado.permanente || tentativas >= maxTentativas) {
+    finalizarErro(execucao, erro, tentativas, resultado.resposta);
+    return 'falha';
+  }
+
+  let atrasoSegundos = ATRASOS_RETENTATIVA_S[Math.min(tentativas - 1, ATRASOS_RETENTATIVA_S.length - 1)];
+  if (resultado.retryAfter) {
+    atrasoSegundos = Math.max(atrasoSegundos, Number(resultado.retryAfter) || 0);
+  }
+  const proxima = new Date(Date.now() + atrasoSegundos * 1000).toISOString();
+  db.run(
+    `UPDATE runs
+        SET status = 'tentando_novamente', attempts = ?, error = ?, api_response = ?,
+            next_attempt_at = ?, updated_at = ?
+      WHERE id = ?`,
+    [
+      tentativas,
+      String(erro).slice(0, 1000),
+      JSON.stringify(resultado.resposta || {}).slice(0, 2000),
+      proxima,
+      agoraIso,
+      execucao.id,
+    ]
+  );
+  db.registrarLog('warn', 'agendador.retentativa', `Execução ${execucao.id} falhou (${erro}). Nova tentativa em ${atrasoSegundos}s.`);
+  return 'falha';
+}
+
 /** Processa a fila de execuções pendentes/em retentativa. */
 async function processarFila(agora, cfg) {
   const maxTentativas = Number(cfg.max_attempts) || 5;
@@ -150,7 +254,7 @@ async function processarFila(agora, cfg) {
        JOIN connections c ON c.id = r.connection_id
       WHERE r.status IN ('pendente', 'tentando_novamente')
         AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= ?)
-      ORDER BY r.id ASC
+      ORDER BY r.scheduled_at ASC, r.id ASC
       LIMIT ?`,
     [agora.toISOString(), LIMITE_POR_TICK]
   );
@@ -159,84 +263,19 @@ async function processarFila(agora, cfg) {
   let falhas = 0;
   let ignorados = 0;
 
-  for (const execucao of devidos) {
-    const marcado = db.run(
-      "UPDATE runs SET status = 'enviando', updated_at = ? WHERE id = ? AND status IN ('pendente', 'tentando_novamente')",
-      [new Date().toISOString(), execucao.id]
+  for (let i = 0; i < devidos.length; i += CONCORRENCIA) {
+    const lote = devidos.slice(i, i + CONCORRENCIA);
+    const resultados = await Promise.all(
+      lote.map(async (execucao) => {
+        if (!reservarExecucao(execucao.id)) return 'ignorado';
+        return processarExecucao(execucao, maxTentativas);
+      })
     );
-    if (!marcado) {
-      ignorados += 1;
-      continue;
+    for (const resultado of resultados) {
+      if (resultado === 'enviado') enviados += 1;
+      else if (resultado === 'falha') falhas += 1;
+      else ignorados += 1;
     }
-
-    let token;
-    try {
-      token = crypto.descriptografar(execucao.token_enc);
-    } catch (err) {
-      finalizarErro(execucao, `Não foi possível ler o token da conexão: ${err.message}`);
-      falhas += 1;
-      continue;
-    }
-
-    const chatId = execucao.chat_id || execucao.conexao_chat_id;
-    const resultado = await telegram.enviarMensagem(token, chatId, execucao.message, execucao.bold !== 0);
-    const agoraIso = new Date().toISOString();
-
-    if (resultado.ok) {
-      db.run(
-        `UPDATE runs
-            SET status = 'enviada', attempts = attempts + 1, sent_at = ?, telegram_message_id = ?,
-                api_response = ?, error = NULL, next_attempt_at = NULL, updated_at = ?
-          WHERE id = ?`,
-        [
-          agoraIso,
-          resultado.messageId ? String(resultado.messageId) : null,
-          JSON.stringify(resultado.resposta || {}).slice(0, 2000),
-          agoraIso,
-          execucao.id,
-        ]
-      );
-      atualizarConexao(execucao.connection_id, {
-        status: 'ok',
-        last_check_at: agoraIso,
-        last_error: null,
-      });
-      enviados += 1;
-      continue;
-    }
-
-    falhas += 1;
-    const tentativas = Number(execucao.attempts || 0) + 1;
-    const erro = resultado.erro || 'Falha desconhecida no envio';
-    atualizarConexao(execucao.connection_id, {
-      last_error: String(erro).slice(0, 500),
-    });
-
-    if (resultado.permanente || tentativas >= maxTentativas) {
-      finalizarErro(execucao, erro, tentativas, resultado.resposta);
-      continue;
-    }
-
-    let atrasoSegundos = ATRASOS_RETENTATIVA_S[Math.min(tentativas - 1, ATRASOS_RETENTATIVA_S.length - 1)];
-    if (resultado.retryAfter) {
-      atrasoSegundos = Math.max(atrasoSegundos, Number(resultado.retryAfter) || 0);
-    }
-    const proxima = new Date(Date.now() + atrasoSegundos * 1000).toISOString();
-    db.run(
-      `UPDATE runs
-          SET status = 'tentando_novamente', attempts = ?, error = ?, api_response = ?,
-              next_attempt_at = ?, updated_at = ?
-        WHERE id = ?`,
-      [
-        tentativas,
-        String(erro).slice(0, 1000),
-        JSON.stringify(resultado.resposta || {}).slice(0, 2000),
-        proxima,
-        agoraIso,
-        execucao.id,
-      ]
-    );
-    db.registrarLog('warn', 'agendador.retentativa', `Execução ${execucao.id} falhou (${erro}). Nova tentativa em ${atrasoSegundos}s.`);
   }
 
   return { enviados, falhas, ignorados };
@@ -266,6 +305,7 @@ async function tick(agora = new Date()) {
   try {
     const cfg = settings.lerTodas();
     if (cfg.automation_enabled === '1') {
+      resumo.recuperados = recuperarTravados(agora);
       resumo.criados = criarExecucoesDevidas(agora, cfg);
       const resultado = await processarFila(agora, cfg);
       resumo.enviados = resultado.enviados;
@@ -371,6 +411,7 @@ module.exports = {
   tick,
   criarExecucoesDevidas,
   processarFila,
+  recuperarTravados,
   proximosEnvios,
   estadoWorker,
   INTERVALO_MS,
