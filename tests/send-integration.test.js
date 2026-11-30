@@ -23,9 +23,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const TOKEN_A = '111111111:AAHtokenDoBotA';
-const TOKEN_B = '222222222:AAHtokenDoBotB';
-const TOKEN_INVALIDO = '999999999:AAHtokenInvalido';
+const TOKEN_A = '111111111:AAHtokenDoBotAdiario1234567890';
+const TOKEN_B = '222222222:AAHtokenDoBotBdiario1234567890';
+const TOKEN_INVALIDO = '999999999:AAHtokenInvalido1234567890';
 const CHAT_A = '-1001111111111';
 const CHAT_B = '-1002222222222';
 const CHAT_INEXISTENTE = '-999999';
