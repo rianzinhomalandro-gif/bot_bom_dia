@@ -1,23 +1,70 @@
 const BASE = '/api';
 
+/**
+ * Tempo máximo de espera por resposta do próprio servidor.
+ * Envios ao Telegram têm limite interno de 8s, então 30s cobrem o pior caso
+ * sem deixar o botão travado indefinidamente.
+ */
+const TIMEOUT_MS = 30000;
+
 async function requisicao(caminho, opcoes = {}) {
-  const resposta = await fetch(`${BASE}${caminho}`, {
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    ...opcoes,
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  let resposta;
+  let bruto = '';
+
+  try {
+    resposta = await fetch(`${BASE}${caminho}`, {
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      signal: controller.signal,
+      ...opcoes,
+    });
+    bruto = await resposta.text();
+  } catch (err) {
+    const abortado = err && err.name === 'AbortError';
+    const erro = new Error(
+      abortado
+        ? 'O servidor demorou demais para responder. Verifique sua conexão e tente novamente.'
+        : 'Não foi possível falar com o servidor. Verifique sua conexão e tente novamente.'
+    );
+    erro.status = 0;
+    erro.causa = err;
+    throw erro;
+  } finally {
+    clearTimeout(timer);
+  }
+
   let dados = null;
   try {
-    dados = await resposta.json();
+    dados = bruto ? JSON.parse(bruto) : {};
   } catch {
-    dados = { ok: false, erro: 'Resposta inválida do servidor.' };
+    // Resposta não-JSON normalmente vem do proxy (timeout/erro de infraestrutura).
+    // Mostramos o status e um trecho real em vez de uma frase genérica.
+    const trecho = String(bruto || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const erro = new Error(
+      `O servidor respondeu ${resposta.status} sem JSON${trecho ? `: ${trecho}` : ' (resposta vazia)'}.`
+    );
+    erro.status = resposta.status;
+    erro.corpo = bruto.slice(0, 500);
+    throw erro;
   }
+
   if (!resposta.ok || dados.ok === false) {
-    const erro = new Error(dados.erro || `Falha na requisição (${resposta.status})`);
+    // Prioriza o erro real da operação (inclusive o da verificação no Telegram).
+    const mensagem =
+      dados.erro ||
+      (dados.verificacao && dados.verificacao.erro) ||
+      (dados.resultados && dados.resultados.find((r) => r && r.erro) || {}).erro ||
+      (resposta.status === 401
+        ? 'Sessão expirada. Entre novamente com a senha do painel.'
+        : `A operação falhou (HTTP ${resposta.status}).`);
+    const erro = new Error(mensagem);
     erro.status = resposta.status;
     erro.dados = dados;
     throw erro;
   }
+
   return dados;
 }
 
