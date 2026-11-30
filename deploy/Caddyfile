@@ -1,0 +1,17 @@
+# HTTPS automático (Let's Encrypt) e proxy para o painel.
+# Troque pelo seu domínio e aponte o DNS (registro A) para o IP da VPS.
+# Instalação: https://caddyserver.com/docs/install
+#
+#   sudo cp Caddyfile /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy
+
+automacao.seudominio.com.br {
+	encode gzip
+
+	# Aumenta o limite para importações grandes, se necessário.
+	request_body {
+		max_size 2MB
+	}
+
+	reverse_proxy 127.0.0.1:3000
+}

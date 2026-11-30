@@ -1,0 +1,22 @@
+[Unit]
+Description=Automacao Telegram - worker do agendador (envios 24/7)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=automacao
+Group=automacao
+WorkingDirectory=/opt/automacao-telegram
+EnvironmentFile=/opt/automacao-telegram/.env
+Environment=DISABLE_INTERNAL_SCHEDULER=1
+ExecStart=/usr/bin/node server/worker.js
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=20
+StandardOutput=append:/var/log/automacao-telegram/worker.log
+StandardError=append:/var/log/automacao-telegram/worker.log
+
+[Install]
+WantedBy=multi-user.target

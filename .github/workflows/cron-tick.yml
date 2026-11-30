@@ -1,0 +1,32 @@
+name: Gatilho externo do agendador
+
+# Rede de segurança opcional: além do laço interno do servidor, um serviço
+# externo chama /api/cron/tick. Se o processo do app estiver reiniciando ou
+# travado, o tick externo garante a verificação dos horários.
+#
+# Configure em Settings > Secrets and variables > Actions:
+#   APP_URL      = https://automacao.seudominio.com.br
+#   CRON_SECRET  = a mesma chave definida no servidor
+#
+# Observação: o cron do GitHub Actions pode atrasar alguns minutos em horários
+# de pico. Ele é complementar; o agendador interno (ou o worker) é o principal.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Chamar o agendador
+        run: |
+          set -euo pipefail
+          resposta=$(curl -fsS -X POST "${{ secrets.APP_URL }}/api/cron/tick" \
+            -H "x-cron-key: ${{ secrets.CRON_SECRET }}" \
+            -H "content-type: application/json" \
+            --max-time 60)
+          echo "$resposta" | jq -c .
+          echo "$resposta" | jq -e '.ok == true' > /dev/null

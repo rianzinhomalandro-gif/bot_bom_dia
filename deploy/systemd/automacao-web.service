@@ -1,0 +1,22 @@
+[Unit]
+Description=Automacao Telegram - painel e API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=automacao
+Group=automacao
+WorkingDirectory=/opt/automacao-telegram
+EnvironmentFile=/opt/automacao-telegram/.env
+ExecStart=/usr/bin/node server/index.js
+Restart=always
+RestartSec=3
+# Encerra de forma limpa (grava o banco) antes de reiniciar.
+KillSignal=SIGTERM
+TimeoutStopSec=20
+StandardOutput=append:/var/log/automacao-telegram/web.log
+StandardError=append:/var/log/automacao-telegram/web.log
+
+[Install]
+WantedBy=multi-user.target
